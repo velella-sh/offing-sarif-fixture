@@ -1,0 +1,1 @@
+{"policy":{"rules":[{"id":"node","path":".nvmrc"}],"exceptions":[{"path":".nvmrc","reason":"Synthetic fixture exception","expires":"2099-12-31"}]}}

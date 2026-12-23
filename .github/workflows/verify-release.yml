@@ -1,0 +1,50 @@
+name: Verify published 0.1.3 release files
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COSIGN_MAX_ATTACHMENT_SIZE: 512MiB
+      R: velella-sh/offing
+      OIDC: https://token.actions.githubusercontent.com
+      PREDICATE: https://velella.sh/offing/attestation/v1/
+    steps:
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Verify checksums, attestations and signatures
+        run: |
+          set -euo pipefail
+          gh release download v0.1.3 --repo "$R"
+          npm pack --ignore-scripts @velella/offing@0.1.3
+          sha256sum -c SHA256SUMS
+          sha256sum -c lifecycle-subjects.sha256
+          sha256sum -c lifecycle-evidence.sha256
+          workflow="$R/.github/workflows/release-attest.yml"
+          identity="https://github.com/$workflow@refs/tags/v0.1.3"
+          verify_gh() {
+            gh attestation verify "$1" --bundle lifecycle.sigstore.json --repo "$R" --signer-workflow "$workflow" \
+              --source-ref refs/tags/v0.1.3 --source-digest ce141d53e96ac93c83d594e687dac2d8150c99f3 \
+              --predicate-type "$PREDICATE" --deny-self-hosted-runners
+          }
+          verify_cosign() {
+            cosign verify-blob-attestation "$1" --bundle lifecycle.sigstore.json --check-claims=true \
+              --type "$PREDICATE" --certificate-identity "$identity" --certificate-oidc-issuer "$OIDC"
+          }
+          for artifact in offing-* velella-offing-0.1.3.tgz; do
+            case "$artifact" in *.sigstore.json) continue ;; esac
+            verify_gh "$artifact"
+            verify_cosign "$artifact"
+          done
+          for f in sbom.cdx.json vex.cdx.json; do
+            cosign verify-blob --bundle "$f.sigstore.json" --certificate-oidc-issuer "$OIDC" \
+              --certificate-identity "https://github.com/$R/.github/workflows/release-sbom.yml@refs/tags/v0.1.3" "$f"
+          done
+          cp velella-offing-0.1.3.tgz tampered.tgz
+          printf tampered >> tampered.tgz
+          if verify_gh tampered.tgz || verify_cosign tampered.tgz; then exit 1; fi

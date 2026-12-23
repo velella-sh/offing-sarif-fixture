@@ -1,0 +1,80 @@
+name: Published 0.1.3 replay
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: fixture
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: velella-sh/offing
+          ref: v0.1.3
+          path: offing
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Install the published npm package
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/pack" "$RUNNER_TEMP/install"
+          npm pack @velella/offing@0.1.3 --pack-destination "$RUNNER_TEMP/pack"
+          npm install --prefix "$RUNNER_TEMP/install" "$RUNNER_TEMP"/pack/*.tgz
+          docker pull ghcr.io/velella-sh/offing:0.1.3
+
+      - name: Image scans (npm, container, Action bundle)
+        working-directory: offing
+        run: |
+          GITHUB_SHA="$(git rev-parse HEAD)" node .github/scripts/acc-image-scan.ts "$RUNNER_TEMP"/pack/*.tgz \
+            "$RUNNER_TEMP/install/node_modules/.bin/offing" dist/action/index.js ghcr.io/velella-sh/offing:0.1.3
+
+      - name: Lifecycle gates (npm and container)
+        env:
+          OFFING_DATA_VERSION: bundled
+        run: |
+          set -euo pipefail
+          node offing/.github/scripts/acc-lifecycle-gates.ts "$RUNNER_TEMP/install/node_modules/.bin/offing"
+          node offing/.github/scripts/acc-lifecycle-gates.ts docker run --rm -i --network none --read-only ghcr.io/velella-sh/offing:0.1.3
+
+      - name: Prepare SBOM fixture
+        run: |
+          mkdir gates
+          printf '%s\n' '{"bomFormat":"CycloneDX","specVersion":"1.5","components":[{"name":"checkout","purl":"pkg:github/actions/checkout@v4"}]}' > gates/inventory.cdx.json
+
+      - id: ended_exact
+        continue-on-error: true
+        uses: velella-sh/offing@v0.1.3
+        with: { path: gates, sbom: inventory.cdx.json, fail-on-severity: none, fail-on-eol: "true" }
+      - id: ended_major
+        continue-on-error: true
+        uses: velella-sh/offing@v0
+        with: { path: gates, sbom: inventory.cdx.json, fail-on-severity: none, fail-on-eol: "true" }
+      - uses: velella-sh/offing@v0.1.3
+        with: { path: gates, sbom: inventory.cdx.json, fail-on-severity: none, fail-within: "30" }
+      - id: image_major
+        continue-on-error: true
+        uses: velella-sh/offing@v0
+        with:
+          image: image:docker.io/library/node@sha256:54f84b4cf8432b21aaffd5d3ce8d41e12cea0d10d33c09d2f3c9879d49d6b446
+          image-pull: "true"
+          fail-on-severity: info
+      - name: Assert Action gates
+        env:
+          OUTCOMES: ${{ steps.ended_exact.outcome }} ${{ steps.ended_major.outcome }} ${{ steps.image_major.outcome }}
+        run: test "$OUTCOMES" = "failure failure failure"
+
+      - name: Upload repository scope to code scanning
+        uses: velella-sh/offing@v0.1.3
+        with: { path: fixture, fail-on-severity: none, upload-sarif: "true" }
+      - name: Upload path scope to code scanning
+        uses: velella-sh/offing@v0
+        with: { path: fixture, paths: ".", fail-on-severity: none, upload-sarif: "true" }
